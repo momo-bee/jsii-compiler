@@ -26,7 +26,78 @@ export function assemblyFiles(assembly: spec.Assembly, compress: boolean): Assem
   if (!compress) {
     return [{ name: spec.SPEC_FILE_NAME, data: text(JSON.stringify(assembly, null, 2)) }];
   }
-  const gzipped = zlib.gzipSync(JSON.stringify(assembly));
+  return compressedFiles(JSON.stringify(assembly));
+}
+
+/**
+ * The compressed files of `fingerprint(assembly)` in watch mode, where each build changes only a few types. The text
+ * of each type is made once and kept, and the files are not made again for an assembly that did not change.
+ *
+ * @internal for watch mode.
+ */
+export class AssemblyFiles {
+  /** The text of each type as `fingerprint` sorts it. A type is frozen once its text is kept, so it cannot change. */
+  private readonly typeTexts = new WeakMap<spec.Type, string>();
+  private lastHash?: string;
+
+  /** The files, or `undefined` when they are the same as those of the last call. */
+  public compressed(assembly: spec.Assembly): AssemblyFile[] | undefined {
+    delete (assembly as any).fingerprint;
+    const sortedText = this.sortedText(assembly);
+    const hash = crypto.createHash('sha256').update(sortedText).digest('base64');
+    if (hash === this.lastHash) {
+      return undefined;
+    }
+    this.lastHash = hash;
+    // The fingerprint is the last key of `fingerprint(assembly)`, so its text is added at the end.
+    return compressedFiles(`${sortedText.slice(0, -1)},"fingerprint":${JSON.stringify(hash)}}`);
+  }
+
+  /** `JSON.stringify(sortJson(assembly))`, from the kept texts of the types. */
+  private sortedText(assembly: spec.Assembly): string {
+    const entries = Object.keys(assembly)
+      .sort()
+      .filter((key) => (assembly as any)[key] !== undefined)
+      .map((key) => {
+        const value =
+          key === 'types' ? this.typesText(assembly.types ?? {}) : JSON.stringify(sortJson((assembly as any)[key]));
+        return `${JSON.stringify(key)}:${value}`;
+      });
+    return `{${entries.join(',')}}`;
+  }
+
+  private typesText(types: Readonly<Record<string, spec.Type>>): string {
+    const entries = Object.keys(types)
+      .sort()
+      .map((fqn) => `${JSON.stringify(fqn)}:${this.typeText(types[fqn])}`);
+    return `{${entries.join(',')}}`;
+  }
+
+  private typeText(type: spec.Type): string {
+    let text = this.typeTexts.get(type);
+    if (text == null) {
+      text = JSON.stringify(sortJson(type));
+      this.typeTexts.set(deepFreeze(type), text);
+    }
+    return text;
+  }
+}
+
+/** Freeze an object and everything in it. */
+function deepFreeze<T>(value: T): T {
+  if (typeof value === 'object' && value !== null && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) {
+      deepFreeze(child);
+    }
+  }
+  return value;
+}
+
+/** The `.jsii` file that points to the compressed file, and the compressed file of the assembly's text. */
+function compressedFiles(assemblyText: string): AssemblyFile[] {
+  const text = (value: string) => new TextEncoder().encode(value);
+  const gzipped = zlib.gzipSync(assemblyText);
   return [
     {
       name: spec.SPEC_FILE_NAME,
