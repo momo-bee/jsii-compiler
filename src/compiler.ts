@@ -1,7 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as spec from '@jsii/spec';
-import { writeAssembly } from '@jsii/spec';
 import chalk from 'chalk';
 import * as log4js from 'log4js';
 
@@ -11,7 +10,7 @@ import { findDependencyDirectory } from './common/find-utils';
 import { CompilerHost, TypeScriptProject } from './compiler-host';
 import { Diagnostic, DiagnosticCategory, flattenDiagnosticMessageText } from './diagnostic';
 import { emitProject, EmitProjectResult } from './emitter';
-import { AssemblyFiles, fingerprint } from './fingerprint';
+import { AssemblyFiles, assemblyFiles, fingerprint } from './fingerprint';
 import { JsiiDiagnostic } from './jsii-diagnostic';
 import { mergeDiagnostics } from './language-server/reuse';
 import * as literate from './literate';
@@ -1432,9 +1431,9 @@ class ProjectBuild {
   }
 
   /**
-   * Write the `.jsii` file with @jsii/spec's writer, so that it is the same as jsii on TypeScript 6 writes, compressed
-   * or not. It is written after the emit, so a tool that waits for `.jsii`, such as the `--watch` test, also sees the
-   * emitted `.js` and `.d.ts` files. The file comes from the worker when it made it, else from this thread.
+   * Write the `.jsii` file as `assemblyFiles` makes it: the same text as jsii on TypeScript 6 writes, compressed or not.
+   * It is written after the emit, so a tool that waits for `.jsii`, such as the `--watch` test, also sees the emitted
+   * `.js` and `.d.ts` files. The file comes from the worker when it made it, else from this thread.
    */
   private writeAssemblyFile(assembly: spec.Assembly | undefined, fromWorker: boolean) {
     if (assembly == null) {
@@ -1442,19 +1441,12 @@ class ProjectBuild {
     }
     const projectRoot = this.options.projectRoot;
     const session = this.options.session;
-    if (session != null && this.options.compressAssembly) {
-      // In watch mode, this thread makes the file, and keeps the text of the types for the next build.
-      session.assemblyFiles ??= new AssemblyFiles();
-      for (const file of session.assemblyFiles.compressed(assembly) ?? []) {
-        fs.writeFileSync(path.join(projectRoot, file.name), file.data);
-      }
-      return;
-    }
-    const files = fromWorker ? this.check?.assemblyFiles() : undefined;
-    if (files == null) {
-      writeAssembly(projectRoot, fingerprint(assembly), { compress: this.options.compressAssembly ?? false });
-      return;
-    }
+    const compress = this.options.compressAssembly ?? false;
+    const files =
+      session != null && compress
+        ? // In watch mode, this thread makes the file, and keeps the text of the types for the next build.
+          (session.assemblyFiles ??= new AssemblyFiles()).compressed(assembly) ?? []
+        : (fromWorker ? this.check?.assemblyFiles() : undefined) ?? assemblyFiles(fingerprint(assembly), compress);
     // The same files, in the same order, as `writeAssembly` writes them.
     for (const file of files) {
       fs.writeFileSync(path.join(projectRoot, file.name), file.data);
